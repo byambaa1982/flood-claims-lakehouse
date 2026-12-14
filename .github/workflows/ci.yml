@@ -36,6 +36,19 @@ jobs:
       # Parses every model and test without connecting to AWS.
       - run: dbt parse --project-dir dbt --profiles-dir dbt
 
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install "duckdb>=1.1" dbt-core==1.12.7 dbt-duckdb==1.11.1
+      # The whole pipeline with no AWS: made-up claims, DuckDB, dbt build, then
+      # a reconciliation that fails the job if a claim or a cent is missing.
+      - run: python -m offline.run --rows 200000
+
   terraform:
     runs-on: ubuntu-latest
     steps:

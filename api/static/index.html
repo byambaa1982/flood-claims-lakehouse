@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flood claims</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --surface-0: #f6f6f6;
+    --surface-1: #ffffff;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --rule: #e4e4e4;
+    --series-1: #257de0;
+    --critical: #dc3c3d;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root {
+      color-scheme: dark;
+      --surface-0: #101010;
+      --surface-1: #191919;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --rule: #2e2e2e;
+      --series-1: #338ced;
+      --critical: #dc3c3d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--surface-0); color: var(--text-primary);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 1080px; margin: 0 auto; padding: 24px 20px 48px; }
+  h1 { font-size: 20px; margin: 0 0 2px; }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  .sub { color: var(--text-secondary); margin: 0 0 18px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: end; margin-bottom: 18px; }
+  label { display: grid; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+  select, input, button {
+    font: inherit; color: var(--text-primary); background: var(--surface-1);
+    border: 1px solid var(--rule); border-radius: 6px; padding: 6px 10px; min-height: 34px;
+  }
+  button { cursor: pointer; }
+  .panel { background: var(--surface-1); border: 1px solid var(--rule); border-radius: 10px; padding: 18px; margin-bottom: 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .tile { background: var(--surface-1); border: 1px solid var(--rule); border-radius: 10px; padding: 14px 16px; }
+  .tile .name { color: var(--text-secondary); font-size: 12px; }
+  .tile .value { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .bars { display: grid; grid-template-columns: 34px 1fr 92px; gap: 6px 10px; align-items: center; }
+  .bars .state { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .bars .track { height: 18px; padding: 4px 0; position: relative; }
+  .bars .bar { height: 10px; background: var(--series-1); border-radius: 0 4px 4px 0; min-width: 2px; }
+  .bars .row { display: contents; }
+  .bars .row:hover .bar, .bars .row:focus-within .bar { filter: brightness(1.15); }
+  .bars .amount { text-align: right; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--rule); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--text-secondary); font-weight: 500; font-size: 12px; }
+  details summary { cursor: pointer; color: var(--text-secondary); margin-top: 14px; }
+  #tip {
+    position: fixed; pointer-events: none; display: none; z-index: 5;
+    background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--rule);
+    border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 14px rgb(0 0 0 / .18);
+  }
+  #tip b { display: block; margin-bottom: 2px; font-size: 13px; }
+  #message { color: var(--critical); min-height: 20px; margin: 0 0 10px; }
+  .note { color: var(--text-secondary); font-size: 12px; margin: 10px 0 0; }
+</style>
+</head>
+<body class="viz-root">
+<main>
+  <h1>Flood insurance claims</h1>
+  <p class="sub">Read from the marts through this API. Offline, every figure is made-up data.</p>
+
+  <div class="filters">
+    <label>Year of loss <select id="year"></select></label>
+    <label>API key <input id="key" type="password" autocomplete="off" placeholder="X-API-Key"></label>
+    <button id="load" type="button">Load</button>
+  </div>
+  <p id="message" role="status"></p>
+
+  <section class="tiles" aria-label="Totals for the year">
+    <div class="tile"><div class="name">Claims</div><div class="value" id="t-claims">–</div></div>
+    <div class="tile"><div class="name">Total paid</div><div class="value" id="t-paid">–</div></div>
+    <div class="tile"><div class="name">Share of claims paid</div><div class="value" id="t-share">–</div></div>
+    <div class="tile"><div class="name">States with claims</div><div class="value" id="t-states">–</div></div>
+  </section>
+
+  <section class="panel">
+    <h2 id="bars-title">Total paid by state</h2>
+    <div class="bars" id="bars" role="img" aria-labelledby="bars-title"></div>
+    <p class="note" id="bars-note"></p>
+    <details>
+      <summary>Show every state as a table</summary>
+      <table id="states-table"></table>
+    </details>
+  </section>
+
+  <section class="panel">
+    <h2>Largest named flood events, all years</h2>
+    <table id="events-table"></table>
+  </section>
+</main>
+<div id="tip"></div>
+
+<script>
+const TOP = 15;
+const $ = (id) => document.getElementById(id);
+const count = new Intl.NumberFormat("en-US");
+const money = (value) => {
+  if (value === null || value === undefined) return "–";
+  if (Math.abs(value) >= 1e9) return "$" + (value / 1e9).toFixed(2) + "B";
+  if (Math.abs(value) >= 1e6) return "$" + (value / 1e6).toFixed(1) + "M";
+  if (Math.abs(value) >= 1e3) return "$" + (value / 1e3).toFixed(0) + "K";
+  return "$" + value.toFixed(0);
+};
+const cell = (tag, text) => { const el = document.createElement(tag); el.textContent = text; return el; };
+const row = (tag, values) => { const tr = document.createElement("tr"); values.forEach(v => tr.append(cell(tag, v))); return tr; };
+
+for (let year = 2026; year >= 2009; year--) $("year").add(new Option(year, year));
+$("year").value = "2017";
+
+async function get(path) {
+  const response = await fetch(path, { headers: { "X-API-Key": $("key").value } });
+  if (response.status === 401) throw new Error("That API key was not accepted.");
+  if (!response.ok) throw new Error("The API answered " + response.status + ".");
+  return response.json();
+}
+
+function showTip(event, state) {
+  const tip = $("tip");
+  tip.replaceChildren(
+    cell("b", state.state),
+    cell("div", "Total paid: " + money(state.total_paid)),
+    cell("div", "Claims: " + count.format(state.claims) + " (" + count.format(state.claims_paid) + " paid)"),
+    cell("div", "Average per paid claim: " + money(state.avg_paid_per_paid_claim)),
+  );
+  tip.style.display = "block";
+  const x = Math.min(event.clientX + 14, window.innerWidth - tip.offsetWidth - 8);
+  tip.style.left = x + "px";
+  tip.style.top = (event.clientY + 14) + "px";
+}
+
+function drawStates(year, states) {
+  const claims = states.reduce((sum, s) => sum + s.claims, 0);
+  const paidClaims = states.reduce((sum, s) => sum + s.claims_paid, 0);
+  const paid = states.reduce((sum, s) => sum + (s.total_paid || 0), 0);
+  $("t-claims").textContent = count.format(claims);
+  $("t-paid").textContent = money(paid);
+  $("t-share").textContent = claims ? Math.round(100 * paidClaims / claims) + "%" : "–";
+  $("t-states").textContent = states.length;
+  $("bars-title").textContent = "Total paid by state, " + year;
+
+  const top = states.slice(0, TOP);
+  const largest = Math.max(1, ...top.map(s => s.total_paid || 0));
+  const bars = $("bars");
+  bars.replaceChildren();
+  for (const state of top) {
+    const line = document.createElement("div");
+    line.className = "row";
+    line.tabIndex = 0;
+    const track = document.createElement("div");
+    track.className = "track";
+    const bar = document.createElement("div");
+    bar.className = "bar";
+    bar.style.width = (100 * (state.total_paid || 0) / largest) + "%";
+    track.append(bar);
+    const amount = cell("div", money(state.total_paid));
+    amount.className = "amount";
+    const name = cell("div", state.state);
+    name.className = "state";
+    line.append(name, track, amount);
+    line.addEventListener("mousemove", (event) => showTip(event, state));
+    line.addEventListener("mouseleave", () => { $("tip").style.display = "none"; });
+    bars.append(line);
+  }
+  $("bars-note").textContent = states.length > TOP
+    ? "The " + TOP + " states with the most paid, of " + states.length + ". The table below has all of them."
+    : "";
+
+  const table = $("states-table");
+  table.replaceChildren(row("th", ["State", "Claims", "Claims paid", "Total paid", "Average per paid claim"]));
+  for (const s of states) {
+    table.append(row("td", [s.state, count.format(s.claims), count.format(s.claims_paid),
+      money(s.total_paid), money(s.avg_paid_per_paid_claim)]));
+  }
+}
+
+function drawEvents(events) {
+  const table = $("events-table");
+  table.replaceChildren(row("th", ["Event", "First loss", "States", "Claims", "Total paid"]));
+  for (const e of events) {
+    table.append(row("td", [e.flood_event, e.first_loss_date, e.states_affected,
+      count.format(e.claims), money(e.total_paid)]));
+  }
+}
+
+async function load() {
+  const year = $("year").value;
+  $("message").textContent = "";
+  if (!$("key").value) { $("message").textContent = "Enter the API key to load the figures."; return; }
+  try {
+    const [byState, events] = await Promise.all([
+      get("/claims/by-state?year=" + year), get("/claims/events?limit=10"),
+    ]);
+    drawStates(year, byState.states);
+    drawEvents(events.events);
+    if (!byState.states.length) $("message").textContent = "No claims for " + year + ".";
+  } catch (error) {
+    $("message").textContent = error.message;
+  }
+}
+
+$("load").addEventListener("click", load);
+$("year").addEventListener("change", load);
+$("key").addEventListener("keydown", (event) => { if (event.key === "Enter") load(); });
+</script>
+</body>
+</html>

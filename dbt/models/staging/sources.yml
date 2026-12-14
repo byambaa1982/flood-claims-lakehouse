@@ -3,7 +3,8 @@ version: 2
 sources:
   - name: curated
     description: Cleaned claims written by the Glue job, one Parquet partition per year of loss.
-    database: awsdatacatalog
+    # On Athena the catalog has a fixed name. Offline it is the DuckDB file.
+    database: "{{ 'awsdatacatalog' if target.type == 'athena' else target.database }}"
     schema: flood_claims_lakehouse_curated
     tables:
       - name: nfip_claims

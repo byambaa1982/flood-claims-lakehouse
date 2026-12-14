@@ -8,9 +8,26 @@ question assistant: ask in plain English, and Claude on Amazon Bedrock writes
 the SQL, runs it on Athena and answers with the figures. A small FastAPI
 service puts the marts and the assistant behind an API key.
 
+It also runs with no AWS account and no network. One command writes a million
+made-up claims, cleans them with DuckDB, builds the same dbt models, and checks
+the result against the known answer to the cent:
+
+```bash
+pip install -r requirements.txt dbt-core dbt-duckdb
+python -m offline.run --rows 1000000        # about 15 seconds
+```
+
 This is a personal project. I built it to show how I put a pipeline together
 on AWS: infrastructure as code, tested transformations, data quality checks
 that stop a bad load, and a cost limit on every piece.
+
+| | On AWS | Offline |
+|---|---|---|
+| Data | 1,022,329 public FEMA claims | 1,000,000 made-up claims, same fields |
+| Clean | Glue Spark job, 140 s | DuckDB, 2.4 s |
+| Model and test | dbt on Athena, 21 s | dbt on DuckDB, 4.7 s |
+| Proof it is right | Row count matches the source API | Claims and dollars match a known answer exactly |
+| Cost of a run | About $0.03 | Nothing |
 
 ## Tech stack
 
@@ -45,6 +62,7 @@ that stop a bad load, and a cost limit on every piece.
 | Serving | FastAPI, with an API key and a cache |
 | AI | Claude on Amazon Bedrock, behind a SQL guard |
 | Infrastructure and checks | Terraform, GitHub Actions, pytest |
+| Offline mode | DuckDB, a seeded data generator, the same dbt models and API |
 
 ## Architecture
 
@@ -112,8 +130,93 @@ query, purple is the model, and red marks the checks: the data tests a load
 must pass and the guard the model cannot bypass. Every number is measured.
 
 The S3 buckets, the Glue job, and the Athena table and workgroup are created by
-Terraform (22 resources). GitHub Actions runs the unit tests, `terraform fmt`
-and `terraform validate` on every push.
+Terraform (22 resources). GitHub Actions runs the unit tests, the offline
+pipeline, `terraform fmt` and `terraform validate` on every push.
+
+## Run it offline
+
+```bash
+python -m offline.run --rows 1000000
+```
+
+```text
+1,023,822 raw rows -> 1,000,000 claims (seed 7)
+  generate       7.9 s
+  clean          2.4 s
+  dbt build      4.7 s
+  reconcile      0.1 s
+  raw 66.7 MB gzipped, curated 51.4 MB Parquet
+
+  ok   claims after cleaning: 1,000,000 (expected 1,000,000)
+  ok   distinct claim ids: 1,000,000 (expected 1,000,000)
+  ok   total paid, in cents: 6,093,196,692,932 (expected 6,093,196,692,932)
+  ok   state codes left untidy: 0 (expected 0)
+  ok   dates before 1800 left in: 0 (expected 0)
+  ok   claims in the state and year mart: 996,988 (expected 996,988)
+  ok   mart total paid, in cents: 6,074,337,679,961 (expected 6,074,337,679,961)
+
+reconciled: every check matches
+```
+
+No AWS account, no network, no Docker and no Spark cluster. Each AWS piece has
+a local stand-in, and everything else is the same code:
+
+| On AWS | Offline | Shared |
+|---|---|---|
+| OpenFEMA download | `offline/generate.py`, made-up claims | The raw layout: gzipped JSON Lines, one folder per year |
+| Glue Spark job | `offline/clean.py`, DuckDB | The four cleaning rules, tested equal on both engines |
+| S3 curated + Glue catalog | Parquet folders + a DuckDB view | One Parquet partition per year of loss |
+| dbt on Athena | dbt on DuckDB (`--target offline`) | The three models and all 17 data tests |
+| Athena behind the API | `offline/query.py` | Every API route and the dashboard |
+
+### The data is made up, and it has an answer
+
+`offline/generate.py` writes claims with the same fields as the FEMA feed.
+Nothing in them is real: the ids, amounts, dates and storm names are generated.
+The same seed always writes the same bytes, so a run can be repeated exactly.
+
+The files carry the faults the cleaning rules exist for:
+
+- 2% of claims also appear as an older version with a different payment
+- some rows have no claim id, and some have no year of loss
+- some construction dates are placeholders centuries in the past
+- 3% of state codes have stray spaces and lower case
+
+The generator knows which rows are good. It records how many claims should
+survive cleaning and what they paid, in whole cents. The last step of the run
+compares the pipeline's output with that record and exits with an error if one
+claim or one cent differs. That is a stronger check than the AWS run can make,
+where the only reference is the row count the source API reports.
+
+### Two engines, one set of rules
+
+The Glue job cleans with Spark; offline, DuckDB applies the same rules in SQL.
+Two implementations can drift apart, so a test feeds both the same generated
+rows, faults included, and fails unless every cleaned row is identical in
+every column. The column mapping is compared too.
+
+### Measured offline
+
+14 December 2026, a 12-thread Intel Core i5-12400 running Windows 11, seed 7.
+One run at each size.
+
+| Claims | Generate | Clean | dbt build | Raw, gzipped | Curated Parquet | Reconciled |
+|---|---|---|---|---|---|---|
+| 1,000,000 | 7.9 s | 2.4 s | 4.7 s | 66.7 MB | 51.4 MB | Yes, to the cent |
+| 10,000,000 | 73.6 s | 28.4 s | 8.6 s | 667.4 MB | 510.9 MB | Yes, to the cent |
+
+### See it
+
+```bash
+QUERY_BACKEND=duckdb API_KEY=local-demo uvicorn api.main:app
+```
+
+Open http://127.0.0.1:8000/ and type the key. The page calls the same routes a
+client would and holds no data of its own.
+
+![The dashboard on offline data: totals for 2017, total paid by state, and the largest named events](docs/offline_dashboard.jpg)
+
+The storm names on the page are invented, like the rest of the offline data.
 
 ## Status
 
@@ -127,7 +230,10 @@ and `terraform validate` on every push.
 | Question assistant (Claude on Bedrock, text to SQL) | Working. 10 of 10 on the evaluation set |
 | dbt models and tests on Athena | Working. 3 models and 17 data tests, all passing |
 | Airflow DAG | Working. Two full runs, both succeeded |
-| FastAPI service | Working. 13 tests, run against live data, load tested |
+| FastAPI service | Working. 14 tests, run against live data, load tested |
+| Offline pipeline (`offline/`) | Working. Run at 1 and 10 million claims; both reconcile to the cent |
+| Spark and DuckDB cleaning parity | Working. Tested on generated rows that carry every fault |
+| Dashboard page | Working. Checked in a browser against offline data |
 | Lake Formation permissions | Planned |
 
 I update this table as each part is finished. Nothing is marked working until
@@ -159,7 +265,8 @@ unit test for it.
 
 ## Models and data tests (dbt)
 
-`dbt/` holds three models, built on Athena:
+`dbt/` holds three models. They build on Athena, and unchanged on DuckDB with
+`--target offline`:
 
 | Model | Kind | What it is |
 |---|---|---|
@@ -176,7 +283,14 @@ appear only once.
 ```bash
 export CURATED_BUCKET=<curated_bucket> ATHENA_RESULTS_BUCKET=<athena_results_bucket>
 dbt build --project-dir dbt --profiles-dir dbt
+
+# or, after an offline run
+dbt build --project-dir dbt --profiles-dir dbt --target offline
 ```
+
+One function differs between the engines: Athena estimates a median and DuckDB
+computes one. A small macro, `approx_median`, picks the right call for the
+target.
 
 ## Orchestration (Airflow)
 
@@ -201,6 +315,7 @@ does not use because it has a fixed monthly cost.
 
 | Route | Returns |
 |---|---|
+| `GET /` | a dashboard page; it asks for the key and calls the routes below |
 | `GET /health` | status; no key needed |
 | `GET /claims/by-state?year=2017` | claims and dollars for each state in one year |
 | `GET /claims/events?limit=10` | the largest named flood events by amount paid |
@@ -211,8 +326,10 @@ API_KEY=change-me uvicorn api.main:app
 curl -H "X-API-Key: change-me" "http://127.0.0.1:8000/claims/by-state?year=2017"
 ```
 
-- Every route except `/health` needs the `X-API-Key` header. Started without
-  a key configured, the API refuses every request instead of running open.
+- Every data route needs the `X-API-Key` header. Started without a key
+  configured, the API refuses every request instead of running open.
+- `QUERY_BACKEND=duckdb` reads the marts from the offline run's file. `/ask`
+  then answers 503, because the assistant runs on Bedrock.
 - Inputs are typed and bounded. A year that is not an integer from 2009 on
   never reaches Athena.
 - Mart queries are cached for five minutes; the marts change once a month.
@@ -329,9 +446,11 @@ FEMA redacts it for privacy, so there are no names or street addresses.
 It is public data published by FEMA. FEMA and the federal government do not
 vouch for this project or for any analysis made from the data.
 
-## Run it locally
+## Run the AWS code locally
 
-Requires Python 3.11 and Java 17.
+The offline pipeline above needs none of this. These steps run the AWS
+pipeline's own code, Spark included, on real FEMA data. Requires Python 3.11
+and Java 17.
 
 ```bash
 python -m venv .venv
@@ -398,6 +517,29 @@ stored in this repository.
   rows fails the run.
 - **Duplicates resolve to the latest `asOfDate`.** FEMA republishes claims as
   they are updated; the newest version of a claim wins.
+- **Test data with a known answer.** The offline generator records what a
+  correct pipeline must produce, so a run is judged against a number, not
+  against "it finished".
+- **Money is compared in whole cents.** The reconciliation sums integer cents,
+  so a match means exactly equal, with no tolerance to hide a small loss.
+- **The API does not know which engine is behind it.** The offline backend
+  returns rows in the shape Athena does, so the routes have one code path.
+
+## What comes next
+
+Planned, not built. Each has a bar I can check on one machine.
+
+- **Monthly updates instead of full reloads.** Generate a month of new and
+  corrected claims on top of an existing dataset, apply only the changes, and
+  reconcile the result with a full rebuild.
+- **Schema drift.** Have the generator rename, drop and add fields between
+  runs, and make the pipeline stop with the field name every time.
+- **100 million claims on a 16 GB machine.** Find where memory runs out and
+  change the cleaning step so it does not.
+- **An offline scheduler.** The Airflow DAG needs Docker. A small runner with
+  the same three steps, retries and a run history would not.
+- **A PostgreSQL target for dbt**, so the marts can be served from a database
+  server as well as a file.
 
 ## License
 

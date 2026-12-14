@@ -1,13 +1,18 @@
 """HTTP API over the claims marts and the question assistant.
 
+    GET  /                            a dashboard page; it asks for the key
     GET  /health                      no key needed
     GET  /claims/by-state?year=2017   claims and dollars per state for one year
     GET  /claims/events?limit=10      largest named flood events by amount paid
     POST /ask                         plain-English question, answered with SQL
 
-Every route except /health needs the X-API-Key header. Run locally with:
+Every data route needs the X-API-Key header. Run locally with:
 
     API_KEY=change-me uvicorn api.main:app
+
+The marts are read from Athena by default. With QUERY_BACKEND=duckdb they are
+read from the local file the offline pipeline writes, and no AWS account is
+needed; /ask then answers 503, because the assistant runs on Bedrock.
 """
 
 from __future__ import annotations
@@ -15,15 +20,18 @@ from __future__ import annotations
 import hmac
 import os
 import time
+from pathlib import Path
 from typing import Annotated, Callable
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from ai.athena import QueryFailed, QueryResult, run_query
 
 MARTS = os.environ.get("MARTS_DATABASE", "flood_claims_lakehouse_marts")
+OFFLINE = os.environ.get("QUERY_BACKEND", "athena").lower() == "duckdb"
 CACHE_SECONDS = 300
 
 app = FastAPI(title="Flood claims API", version="1.0.0")
@@ -64,7 +72,15 @@ class QueryCache:
         return rows
 
 
-cache = QueryCache(run_query)
+def default_runner() -> Callable[[str], QueryResult]:
+    if OFFLINE:
+        from offline.query import run_query as run_local_query
+
+        return run_local_query
+    return run_query
+
+
+cache = QueryCache(default_runner())
 
 
 async def get_cache() -> QueryCache:
@@ -72,6 +88,8 @@ async def get_cache() -> QueryCache:
 
 
 async def get_asker() -> Callable:
+    if OFFLINE:
+        raise HTTPException(status_code=503, detail="the assistant needs AWS; this API is offline")
     from ai.agent import ask  # imported late so the data routes work without Bedrock
 
     return ask
@@ -91,6 +109,12 @@ async def query(cache: QueryCache, sql: str) -> list[dict]:
         return await run_in_threadpool(cache.load, sql)
     except QueryFailed as error:
         raise HTTPException(status_code=502, detail=f"query failed: {error}") from error
+
+
+@app.get("/", include_in_schema=False)
+async def dashboard() -> FileResponse:
+    # The page holds no data. It calls the routes below with the key the viewer types in.
+    return FileResponse(Path(__file__).parent / "static" / "index.html")
 
 
 @app.get("/health")

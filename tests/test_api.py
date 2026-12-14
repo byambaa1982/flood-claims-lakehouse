@@ -59,6 +59,13 @@ def test_health_needs_no_key():
     assert client.get("/health").json() == {"status": "ok"}
 
 
+def test_dashboard_page_is_served_and_holds_no_data():
+    response = client.get("/")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert "X-API-Key" in response.text
+
+
 def test_missing_or_wrong_key_is_rejected(athena):
     assert client.get("/claims/by-state?year=2017").status_code == 401
     wrong = client.get("/claims/by-state?year=2017", headers={"X-API-Key": "nope"})
