@@ -6,9 +6,8 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ai.agent import Answer  # noqa: E402
-from ai.athena import QueryFailed, QueryResult  # noqa: E402
 from api.main import QueryCache, app, get_asker, get_cache  # noqa: E402
+from api.results import QueryFailed, QueryResult  # noqa: E402
 
 KEY = {"X-API-Key": "test-key"}
 
@@ -120,6 +119,8 @@ def test_athena_failure_is_a_502(athena):
 
 
 def test_ask_returns_the_answer_and_its_queries(athena):
+    Answer = pytest.importorskip("ai.agent").Answer  # the assistant is an optional part
+
     def fake_ask(question):
         return Answer(
             text=f"Answer to: {question}",

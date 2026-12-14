@@ -12,7 +12,7 @@ import time
 
 import duckdb
 
-from ai.athena import QueryFailed, QueryResult
+from api.results import QueryFailed, QueryResult
 
 DEFAULT_DATABASE = "data/offline/lakehouse.duckdb"
 

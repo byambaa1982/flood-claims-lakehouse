@@ -4,25 +4,14 @@ from __future__ import annotations
 
 import os
 import time
-from dataclasses import dataclass
 
 import boto3
+
+from api.results import QueryFailed, QueryResult  # noqa: F401  (re-exported for callers)
 
 WORKGROUP = os.environ.get("ATHENA_WORKGROUP", "flood-claims-lakehouse")
 DATABASE = os.environ.get("ATHENA_DATABASE", "flood_claims_lakehouse_curated")
 TIMEOUT_SECONDS = 60
-
-
-class QueryFailed(RuntimeError):
-    """Athena rejected the query or it did not finish in time."""
-
-
-@dataclass
-class QueryResult:
-    columns: list[str]
-    rows: list[list[str | None]]
-    bytes_scanned: int
-    milliseconds: int
 
 
 def run_query(sql: str, client=None) -> QueryResult:

@@ -28,7 +28,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from ai.athena import QueryFailed, QueryResult, run_query
+from api.results import QueryFailed, QueryResult
 
 MARTS = os.environ.get("MARTS_DATABASE", "flood_claims_lakehouse_marts")
 OFFLINE = os.environ.get("QUERY_BACKEND", "athena").lower() == "duckdb"
@@ -77,7 +77,13 @@ def default_runner() -> Callable[[str], QueryResult]:
         from offline.query import run_query as run_local_query
 
         return run_local_query
-    return run_query
+
+    def run_on_athena(sql: str) -> QueryResult:
+        from ai.athena import run_query  # imported on first use, so nothing here needs AWS code to start
+
+        return run_query(sql)
+
+    return run_on_athena
 
 
 cache = QueryCache(default_runner())
